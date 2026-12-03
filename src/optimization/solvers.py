@@ -1,4 +1,4 @@
-"""Exact MILP (HiGHS), a cheapest-insertion greedy baseline and simulated annealing.
+"""Exact MILP (HiGHS), a ratio greedy baseline (points per extra dollar) and simulated annealing.
 
 Run: python3 -m src.optimization.solvers
 """
@@ -158,7 +158,8 @@ if __name__ == "__main__":
     best = out[out.method == "milp"].set_index(scenario).points.rename("optimum")
     g = out[out.feasible].join(best, on=scenario)
     g["gap"] = 100 * (1 - g.points / g.optimum)
-    print(g.groupby("method").gap.agg(runs="size", optimal=lambda x: (x < 1e-9).sum(), mean="mean",
+    # split by scenario type: annealing solves every slams+masters case, which would flatter the pooled figure
+    print(g.groupby(["required", "method"]).gap.agg(runs="size", optimal=lambda x: (x < 1e-9).sum(), mean="mean",
                                       median="median", worst="max").round(3).to_string())
     sa = g[g.method == "anneal"].groupby(scenario).gap.agg(
         optimal=lambda x: (x < 1e-9).sum(), mean="mean", median="median", worst="max")
