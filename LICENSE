@@ -1,0 +1,13 @@
+Copyright (c) 2026 Zeynep Tanrıvermiş
+
+This project (code, hand-made tables and derived results) is licensed under the
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License
+(CC BY-NC-SA 4.0): https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Full legal text: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+It builds on tennis data by Jeff Sackmann / Tennis Abstract
+(https://github.com/JeffSackmann), shared under the same license. The raw data is
+not part of this repository; see data/README.md.
+
+ATP documents and third-party libraries keep their own terms.
