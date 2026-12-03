@@ -1,0 +1,60 @@
+week,duration_weeks,key,city,country,surface,category,draw_size
+1,1,Brisbane,Brisbane,Australia,Hard,250,32
+1,1,Hong Kong,Hong Kong,China,Hard,250,28
+2,1,Adelaide,Adelaide,Australia,Hard,250,28
+2,1,Auckland,Auckland,New Zealand,Hard,250,28
+3,2,Australian Open,Melbourne,Australia,Hard,GS,128
+5,1,Montpellier,Montpellier,France,Hard,250,28
+6,1,Dallas,Dallas,United States,Hard,500,32
+6,1,Rotterdam,Rotterdam,Netherlands,Hard,500,32
+7,1,Buenos Aires,Buenos Aires,Argentina,Clay,250,28
+7,1,Delray Beach,Delray Beach,United States,Hard,250,28
+7,1,Marseille,Marseille,France,Hard,250,28
+8,1,Doha,Doha,Qatar,Hard,500,32
+8,1,Rio de Janeiro,Rio de Janeiro,Brazil,Clay,500,32
+9,1,Acapulco,Acapulco,Mexico,Hard,500,32
+9,1,Dubai,Dubai,United Arab Emirates,Hard,500,32
+9,1,Santiago,Santiago,Chile,Clay,250,28
+10,2,Indian Wells Masters,Indian Wells,United States,Hard,M1000,96
+12,2,Miami Masters,Miami,United States,Hard,M1000,96
+14,1,Bucharest,Bucharest,Romania,Clay,250,28
+14,1,Houston,Houston,United States,Clay,250,28
+14,1,Marrakech,Marrakech,Morocco,Clay,250,28
+15,1,Monte Carlo Masters,Monte-Carlo,Monaco,Clay,M1000,56
+16,1,Barcelona,Barcelona,Spain,Clay,500,48
+16,1,Munich,Munich,Germany,Clay,500,32
+17,2,Madrid Masters,Madrid,Spain,Clay,M1000,96
+19,2,Rome Masters,Rome,Italy,Clay,M1000,96
+21,1,Geneva,Geneva,Switzerland,Clay,250,28
+21,1,Hamburg,Hamburg,Germany,Clay,500,32
+22,2,Roland Garros,Paris,France,Clay,GS,128
+24,1,Stuttgart,Stuttgart,Germany,Grass,250,28
+24,1,s Hertogenbosch,s-Hertogenbosch,Netherlands,Grass,250,28
+25,1,Halle,Halle,Germany,Grass,500,32
+25,1,Queen's Club,London,United Kingdom,Grass,500,32
+26,1,Eastbourne,Eastbourne,United Kingdom,Grass,250,28
+26,1,Mallorca,Mallorca,Spain,Grass,250,28
+27,2,Wimbledon,London,United Kingdom,Grass,GS,128
+29,1,Bastad,Bastad,Sweden,Clay,250,28
+29,1,Gstaad,Gstaad,Switzerland,Clay,250,28
+29,1,Los Cabos,Los Cabos,Mexico,Hard,250,28
+30,1,Kitzbuhel,Kitzbuhel,Austria,Clay,250,28
+30,1,Umag,Umag,Croatia,Clay,250,28
+30,1,Washington,Washington,United States,Hard,500,48
+31,2,Canada Masters,Toronto,Canada,Hard,M1000,96
+32,2,Cincinnati Masters,Cincinnati,United States,Hard,M1000,96
+34,1,Winston-Salem,Winston-Salem,United States,Hard,250,48
+35,2,Us Open,New York,United States,Hard,GS,128
+38,1,Chengdu,Chengdu,China,Hard,250,28
+38,1,Hangzhou,Hangzhou,China,Hard,250,28
+39,1,Beijing,Beijing,China,Hard,500,32
+39,1,Tokyo,Tokyo,Japan,Hard,500,32
+40,2,Shanghai Masters,Shanghai,China,Hard,M1000,96
+42,1,Almaty,Almaty,Kazakhstan,Hard,250,28
+42,1,Antwerp,Antwerp,Belgium,Hard,250,28
+42,1,Stockholm,Stockholm,Sweden,Hard,250,28
+43,1,Basel,Basel,Switzerland,Hard,500,32
+43,1,Vienna,Vienna,Austria,Hard,500,32
+44,1,Paris Masters,Paris,France,Hard,M1000,56
+45,1,Belgrade,Belgrade,Serbia,Hard,250,28
+45,1,Metz,Metz,France,Hard,250,28

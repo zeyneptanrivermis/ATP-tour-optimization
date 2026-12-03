@@ -1,0 +1,8 @@
+expected_points.csv is derived from tennis data by Jeff Sackmann / Tennis Abstract
+(https://github.com/JeffSackmann) and is shared under the same license:
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Changes made: match results aggregated into expected ranking points per tournament and ranking band.
+
+tournaments.csv does not use Sackmann data.
