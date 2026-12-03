@@ -10,4 +10,5 @@ lecture-notes/
 !data/processed/expected_points.csv
 !data/processed/LICENSE
 roadmap.md
+reports/timings.csv
 paper/notes.md
