@@ -122,6 +122,7 @@ def load_problem(rank: int, budget: float, **kwargs) -> Problem:
     r = pd.read_csv(ROOT / "data/processed/expected_points.csv")
     r = r[r.band == band][["key", "expected_points", "cutoff_rank"]]
     e = t.merge(r, on="key", validate="1:1").rename(columns={"expected_points": "points"})
+    assert len(e) == len(t), "expected_points.csv is stale: run make all"  # the merge would drop events silently
     e["slam"] = e.category.eq("GS")
     e["eligible"] = e.cutoff_rank.isna() | (rank <= e.cutoff_rank)
     return Problem(e, budget, **kwargs)
