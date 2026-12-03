@@ -1,0 +1,128 @@
+"""Expected ranking points per tournament and ranking band, using only seasons before the target one.
+
+r_i = sum over rounds of P(round reached | band, group) * points(round, group)
+group = points table of the event (GS, M96, M56, 500, 250, 500-48, 250-48);
+32-draw 500s and 250s are further split into strong / weak fields.
+
+Run: python3 -m src.features.expected_points
+"""
+from pathlib import Path
+
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[2]
+SEASON = 2025
+HISTORY = (2022, 2023, 2024)
+BANDS = {"31-60": (31, 60), "61-100": (61, 100)}  # both outside the top-30 commitment rules
+MIN_SAMPLES = 30
+ROUNDS = ["R128", "R64", "R32", "R16", "QF", "SF", "F"]
+NOT_KNOCKOUT = ("United Cup", "Laver Cup", "Atp Cup", "NextGen Finals", "Tour Finals")
+# Sackmann marks 250s and 500s alike ("A"); these were the ATP 500s of 2022-2024 (13 per season)
+ATP_500 = {"rotterdam", "rio de janeiro", "acapulco", "dubai", "barcelona", "halle", "queen's club",
+           "hamburg", "washington", "beijing", "tokyo", "basel", "vienna"}
+ATP_500_ONE_SEASON = {("astana", 2022)}
+# a high quantile, not the maximum: single protected or mislabelled entries sit far below the real cut-off
+CUTOFF_QUANTILE = 0.95
+
+
+def load(year: int) -> pd.DataFrame:
+    m = pd.read_csv(ROOT / f"data/raw/sackmann/atp/atp_matches_{year}.csv")
+    m = m[m.tourney_level.isin(["G", "M", "A"]) & ~m.tourney_name.isin(NOT_KNOCKOUT)]
+    return m.assign(event=m.tourney_name.str.lower().str.strip(), year=year)
+
+
+def results(matches: pd.DataFrame) -> pd.DataFrame:
+    """One row per (event, year, player): rank, entry type and round reached."""
+    first_round = (matches[matches["round"].isin(ROUNDS)]
+                   .assign(i=lambda m: m["round"].map(ROUNDS.index))
+                   .groupby(["year", "tourney_id"]).i.min())
+    sides = [matches.rename(columns={f"{s}_id": "player", f"{s}_rank": "rank", f"{s}_entry": "entry"})
+             .assign(won=s == "winner") for s in ("winner", "loser")]
+    cols = ["year", "tourney_id", "event", "tourney_level", "draw_size", "round", "player", "rank", "entry", "won"]
+    p = pd.concat([s[cols] for s in sides])
+    p = p[p["round"].isin(ROUNDS)].assign(i=lambda p: p["round"].map(ROUNDS.index))
+
+    keys = ["year", "tourney_id", "player"]
+    last = p.sort_values("i").groupby(keys, as_index=False).tail(1).copy()
+    n_wins = p.groupby(keys).won.sum()
+    last["wins"] = n_wins.loc[pd.MultiIndex.from_frame(last[keys])].to_numpy()
+    last["result"] = last["round"].where(~(last.won & last["round"].eq("F")), "W")
+    # rulebook 9.03.G.2: losing the first match after a bye earns first-round points
+    bye_loss = ~last.won & last.wins.eq(0)
+    start = first_round.loc[pd.MultiIndex.from_frame(last[["year", "tourney_id"]])].to_numpy()
+    last.loc[bye_loss, "result"] = [ROUNDS[i] for i in start[bye_loss.to_numpy()]]
+    return last.drop(columns=["round", "won", "wins", "i"])
+
+
+def group_of(category: str, draw: int) -> str:
+    """Name of the points table. category: GS, M1000, 500 or 250."""
+    if category == "GS":
+        return "GS"
+    if category == "M1000":
+        return "M96" if draw > 64 else "M56"  # Sackmann rounds past draws up to 64 / 128
+    return category + ("-48" if draw > 32 else "")
+
+
+def past_category(level: str, event: str, year: int) -> str:
+    if level in ("G", "M"):
+        return {"G": "GS", "M": "M1000"}[level]
+    return "500" if event in ATP_500 or (event, year) in ATP_500_ONE_SEASON else "250"
+
+
+def build(tournaments: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
+    assert history.year.max() < SEASON, "planning data must predate the target season"
+    points = pd.read_csv(ROOT / "data/manual/points_2025.csv", index_col="table")
+    res = results(history)
+    res["group"] = [group_of(past_category(l, e, y), d)
+                    for l, e, y, d in zip(res.tourney_level, res.event, res.year, res.draw_size)]
+
+    last = res[res.year == res.year.max()]
+    events = last.groupby("event").agg(group=("group", "first"), field=("rank", "median"))
+    # NaN cut-off (no event last season) means "treat the player as eligible"
+    events["cutoff"] = last[last.entry.isna()].groupby("event")["rank"].quantile(CUTOFF_QUANTILE)
+    group_cutoff = events.groupby("group").cutoff.median()
+
+    t = tournaments.copy()
+    t["group"] = [group_of(c, d) for c, d in zip(t.category, t.draw_size)]
+    before = events.reindex(t.key.str.lower())
+    # a new category or draw size makes last season's field and cut-off irrelevant
+    same = before.group.to_numpy() == t.group.to_numpy()
+    changed = before.group.notna().to_numpy() & ~same
+    t["field_median_rank"] = before.field.where(same).to_numpy()
+    t["cutoff_rank"] = before.cutoff.where(same).to_numpy()
+    t.loc[changed, "cutoff_rank"] = t.group[changed].map(group_cutoff)
+    t["cutoff_rank"] = t.cutoff_rank.round()
+
+    # strong = field median rank at or below the middle 2025 event of the same category
+    field = res.groupby(["year", "tourney_id"])["rank"].transform("median")
+    split = t[t.group.isin(["500", "250"])].groupby("group").field_median_rank.median()
+    res["strength"] = (field <= res.group.map(split)).map({True: "strong", False: "weak"})
+    t["strength"] = None
+    known = t.group.isin(split.dropna().index) & t.field_median_rank.notna()
+    t.loc[known, "strength"] = (t.field_median_rank[known] <= t.group[known].map(split)).map(
+        {True: "strong", False: "weak"})
+
+    rows = []
+    for band, (lo, hi) in BANDS.items():
+        b = res[res["rank"].between(lo, hi)]
+        for r in t.itertuples():
+            sample, label = b[b.group == r.group], r.group
+            if r.strength is not None:
+                part = sample[sample.strength == r.strength]
+                if len(part) >= MIN_SAMPLES:
+                    sample, label = part, f"{r.group}-{r.strength}"
+            if len(sample) < MIN_SAMPLES and r.category in ("250", "500"):
+                # pool 250s and 500s of the same draw size: same round labels
+                other = [group_of(c, r.draw_size) for c in ("250", "500")]
+                sample, label = b[b.group.isin(other)], "+".join(other)
+            rows.append({"key": r.key, "band": band, "group": label, "n_samples": len(sample),
+                         "field_median_rank": r.field_median_rank, "cutoff_rank": r.cutoff_rank,
+                         "expected_points": round(points.loc[r.group].reindex(sample.result).mean(), 2)})
+    return pd.DataFrame(rows)
+
+
+if __name__ == "__main__":
+    tournaments = pd.read_csv(ROOT / "data/processed/tournaments.csv")
+    out = build(tournaments, pd.concat([load(y) for y in HISTORY]))
+    out.to_csv(ROOT / "data/processed/expected_points.csv", index=False)
+    print(f"{len(out)} rows -> data/processed/expected_points.csv")
