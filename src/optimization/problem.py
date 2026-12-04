@@ -16,6 +16,8 @@ TRAVEL_FIXED = 400.0
 TRAVEL_PER_KM = 0.20
 LODGING_PER_WEEK = 2000.0
 MAX_CONSECUTIVE_WEEKS = 4
+# entering through qualifying: a Slam adds a whole week, any other event a weekend
+QUALIFYING_NIGHTS = 2
 HOME = (40.42, -3.70)  # Madrid
 BASE_SLOTS = 7  # rulebook 9.03.B
 
@@ -30,22 +32,39 @@ def travel_cost(a, b) -> float:
 
 @dataclass
 class Problem:
-    events: pd.DataFrame  # key, points, start_week, n_weeks, duration_weeks, lat, lon, mandatory, slam, eligible
+    # key, points, start_week, n_weeks, duration_weeks, lat, lon, mandatory, slam, eligible
+    # optional: qualifying (entry only through qualifying), extra_lodging (USD)
+    events: pd.DataFrame
     budget: float
     home: tuple = HOME
     max_weeks: int = MAX_CONSECUTIVE_WEEKS
     require_masters: bool = False  # True: mandatory Masters are required too (experiment scenario)
 
+    def __post_init__(self):
+        for column, default in (("qualifying", False), ("extra_lodging", 0.0)):
+            if column not in self.events:
+                self.events = self.events.assign(**{column: default})
+
     @property
     def other_slots(self) -> int:
-        """Countable non-mandatory results: 7, plus one per mandatory event the player cannot enter."""
-        return BASE_SLOTS + int((self.events.mandatory.to_numpy() & ~self.events.eligible.to_numpy()).sum())
+        """Countable "other" results: 7, plus one per mandatory event without direct entry (9.03.B)."""
+        not_direct = ~self.events.eligible.to_numpy() | self.events.qualifying.to_numpy()
+        return BASE_SLOTS + int((self.events.mandatory.to_numpy() & not_direct).sum())
+
+    @property
+    def as_other(self) -> np.ndarray:
+        """Events whose result takes an "other" slot.
+
+        shortcut: a mandatory event entered through qualifying is always counted here; by the rulebook it
+        counts as mandatory if the player gets in. Revisit if qualifying outcomes are simulated.
+        """
+        return ~self.events.mandatory.to_numpy() | self.events.qualifying.to_numpy()
 
     def place(self, i):
         return (self.events.lat.iat[i], self.events.lon.iat[i])
 
     def lodging(self, i) -> float:
-        return LODGING_PER_WEEK * self.events.duration_weeks.iat[i]
+        return LODGING_PER_WEEK * self.events.duration_weeks.iat[i] + self.events.extra_lodging.iat[i]
 
     def calendar(self):
         """The one place the week rules live: start, end (exclusive) and first played week, per event.
@@ -79,7 +98,8 @@ class Problem:
             return 0.0
         lat, lon = self.events.lat.to_numpy(), self.events.lon.to_numpy()
         stops = [self.home] + [(lat[i], lon[i]) for i in self.route(plan)] + [self.home]
-        lodging = LODGING_PER_WEEK * self.events.duration_weeks.to_numpy()[list(plan)].sum()
+        lodging = (LODGING_PER_WEEK * self.events.duration_weeks.to_numpy()[list(plan)].sum()
+                   + self.events.extra_lodging.to_numpy()[list(plan)].sum())
         return sum(map(travel_cost, stops, stops[1:])) + float(lodging)
 
     def points(self, plan) -> float:
@@ -87,12 +107,13 @@ class Problem:
 
     @property
     def required(self) -> list:
-        """ASSUMPTION for realism: a player plays every Grand Slam they can enter.
+        """ASSUMPTION for realism: a player plays every Grand Slam they can enter directly.
 
         The rulebook only says the result counts; skipping is allowed and scores zero.
         """
         flag = self.events.mandatory if self.require_masters else self.events.slam
-        return [int(i) for i in np.flatnonzero(flag.to_numpy() & self.events.eligible.to_numpy())]
+        direct = self.events.eligible.to_numpy() & ~self.events.qualifying.to_numpy()
+        return [int(i) for i in np.flatnonzero(flag.to_numpy() & direct)]
 
     def violations(self, plan) -> list:
         route, bad = self.route(plan), []
@@ -109,20 +130,31 @@ class Problem:
         played = {w for i in plan for w in range(first[i], end[i])}  # played_weeks(i)
         if any(all(w + k in played for k in range(self.max_weeks + 1)) for w in played):
             bad.append("fatigue")
-        if (~e.mandatory.to_numpy()[list(plan)]).sum() > self.other_slots:
+        if self.as_other[list(plan)].sum() > self.other_slots:
             bad.append("counting")
         return bad
 
 
-def load_problem(rank: int, budget: float, **kwargs) -> Problem:
-    """The 2025 instance for a player with this season-start ranking (31-100)."""
+def load_problem(rank: int, budget: float, via_qualifying=None, **kwargs) -> Problem:
+    """The 2025 instance for a player with this season-start ranking (31-100).
+
+    via_qualifying: keys of the events entered through qualifying. Default: every event whose direct
+    cut-off the ranking misses. Pass an empty set to allow direct entry only.
+    """
     band = "31-60" if 31 <= rank <= 60 else "61-100" if 61 <= rank <= 100 else None
     assert band, "expected points exist only for ranks 31-100"
     t = pd.read_csv(ROOT / "data/processed/tournaments.csv")
     r = pd.read_csv(ROOT / "data/processed/expected_points.csv")
-    r = r[r.band == band][["key", "expected_points", "cutoff_rank"]]
+    r = r[r.band == band][["key", "expected_points", "qual_expected_points", "cutoff_rank"]]
     e = t.merge(r, on="key", validate="1:1").rename(columns={"expected_points": "points"})
     assert len(e) == len(t), "expected_points.csv is stale: run make all"  # the merge would drop events silently
     e["slam"] = e.category.eq("GS")
-    e["eligible"] = e.cutoff_rank.isna() | (rank <= e.cutoff_rank)
+    direct = e.cutoff_rank.isna() | (rank <= e.cutoff_rank)
+    e["qualifying"] = ~direct if via_qualifying is None else e.key.isin(via_qualifying)
+    e["eligible"] = direct | e.qualifying
+    e.loc[e.qualifying, "points"] = e.qual_expected_points[e.qualifying]
+    week_before = e.qualifying & e.slam  # Grand Slam qualifying is played the week before
+    e.loc[week_before, "start_week"] -= 1
+    e.loc[week_before, ["n_weeks", "duration_weeks"]] += 1
+    e["extra_lodging"] = np.where(e.qualifying & ~e.slam, LODGING_PER_WEEK * QUALIFYING_NIGHTS / 7, 0.0)
     return Problem(e, budget, **kwargs)

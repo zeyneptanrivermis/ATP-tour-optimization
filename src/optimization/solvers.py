@@ -53,7 +53,7 @@ def milp(p: Problem):
         window = [z[w] for w in range(t, t + p.max_weeks + 1) if w in z]
         if len(window) > p.max_weeks:
             h.addConstr(sum(window) <= p.max_weeks)
-    others = [x[i] for i in ids if not p.events.mandatory.iat[i]]
+    others = [x[i] for i in ids if p.as_other[i]]
     if others:
         h.addConstr(sum(others) <= p.other_slots)
 

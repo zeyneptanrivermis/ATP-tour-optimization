@@ -53,7 +53,9 @@ def test_milp_matches_brute_force():
         rows = [[f"e{i}", rng.randint(1, 100), rng.randint(2, 9), n, n + (rng.random() < 0.2),
                  rng.uniform(-40, 55), rng.uniform(-100, 140), slam or rng.random() < 0.2, slam, rng.random() < 0.9]
                 for i in range(9) for n in [rng.choice([1, 1, 2])] for slam in [rng.random() < 0.15]]
-        p = Problem(events(rows), budget=rng.uniform(0, 60_000), max_weeks=rng.choice([2, 4]),
+        table = events(rows).assign(qualifying=[rng.random() < 0.3 for _ in rows],
+                                    extra_lodging=[rng.choice([0, 600]) for _ in rows])
+        p = Problem(table, budget=rng.uniform(0, 60_000), max_weeks=rng.choice([2, 4]),
                     require_masters=rng.random() < 0.5)
         plans = ([i for i in range(9) if mask >> i & 1] for mask in range(2 ** 9))
         feasible = [p.points(s) for s in plans if not p.violations(s)]
@@ -69,7 +71,7 @@ def test_milp_matches_brute_force():
         assert abs(p.cost(plan) - cheapest) < 0.01
         g = greedy(p)  # may miss a plan only if the required events themselves do not fit
         assert not p.violations(g) and p.points(g) <= best
-        a = anneal(p, iters=3000)
+        a = anneal(p)
         assert not p.violations(a) and p.points(a) == best  # small enough that SA always finds the optimum
         assert p.points(a) >= p.points(g)  # starts from greedy
 
@@ -82,6 +84,22 @@ def test_milp_matches_brute_force_when_counting_binds():
         plans = ([i for i in range(12) if mask >> i & 1] for mask in range(2 ** 12))
         assert p.points(milp(p)) == max(p.points(s) for s in plans if not p.violations(s))
         assert len(milp(p)) <= 2 + 7 < 12
+
+
+def test_qualifying_takes_an_other_slot_and_is_not_required():
+    rows = [at_home("slam", 10, 1, slam=True, mandatory=True), at_home("other", 10, 2)]
+    p = Problem(events(rows).assign(qualifying=[True, False], extra_lodging=[500.0, 0.0]), budget=1e9)
+    assert p.required == [] and p.other_slots == 8 and p.as_other.tolist() == [True, True]
+    assert p.cost([0]) == LODGING_PER_WEEK + 500
+
+
+def test_grand_slam_qualifying_adds_the_week_before():
+    direct = load_problem(45, 0, via_qualifying=set()).events.set_index("key")
+    via = load_problem(45, 0, via_qualifying={"Wimbledon", "Dubai"}).events.set_index("key")
+    assert via.start_week["Wimbledon"] == direct.start_week["Wimbledon"] - 1
+    assert via.duration_weeks["Wimbledon"] == direct.duration_weeks["Wimbledon"] + 1
+    assert via.start_week["Dubai"] == direct.start_week["Dubai"] and via.extra_lodging["Dubai"] > 0
+    assert via.points["Dubai"] == via.qual_expected_points["Dubai"] < direct.points["Dubai"]
 
 
 def test_cheapest_of_the_equally_good_plans():

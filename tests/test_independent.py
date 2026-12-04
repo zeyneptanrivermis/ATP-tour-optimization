@@ -13,23 +13,31 @@ def test_travel_cost_against_known_distances(a, b, km):
     assert travel_cost(a, b) == pytest.approx(400 + 0.20 * km, rel=0.01)
 
 
-# 90k also picks Canada and Cincinnati, the one pair that shares a week
-@pytest.mark.parametrize("budget", [60_000, 90_000])
-def test_real_plan_recomputed_from_the_hand_made_tables(budget):
-    p = load_problem(45, budget)
+# rank 45 at 90k also picks Canada and Cincinnati, the one pair that shares a week;
+# rank 80 at 90k enters an event through qualifying
+@pytest.mark.parametrize("rank, budget", [(45, 60_000), (45, 90_000), (80, 90_000)])
+def test_real_plan_recomputed_from_the_hand_made_tables(rank, budget):
+    p = load_problem(rank, budget)
     plan = milp(p)
     chosen = [p.events.key.iat[i] for i in plan]
-    if budget == 90_000:
+    if (rank, budget) == (45, 90_000):
         assert {"Canada Masters", "Cincinnati Masters"} <= set(chosen)
     expected = pd.read_csv(ROOT / "data/processed/expected_points.csv")
-    cutoff = expected[expected.band == "31-60"].set_index("key").cutoff_rank[chosen]
-    assert (cutoff.isna() | (cutoff >= 45)).all()
+    cutoffs = expected[expected.band == ("31-60" if rank <= 60 else "61-100")].set_index("key").cutoff_rank
+    qualifying = set(cutoffs[chosen][cutoffs[chosen] < rank].index)  # missed the direct cut-off
+    assert qualifying or rank == 45
     calendar = pd.read_csv(ROOT / "data/manual/atp_2025_calendar.csv").set_index("key").loc[chosen]
+    via = calendar.index.isin(qualifying)
+    slam_qualifier = via & calendar.category.eq("GS").to_numpy()
+    calendar.loc[slam_qualifier, "week"] -= 1
+    calendar.loc[slam_qualifier, "duration_weeks"] += 1
+    weekends = 2000 * 2 / 7 * (via & ~slam_qualifier).sum()
     cities = pd.read_csv(ROOT / "data/manual/cities.csv").set_index("city")
     calendar = calendar.sort_values(["week", "duration_weeks"])
 
     stops = [MADRID] + [tuple(cities.loc[c]) for c in calendar.city] + [MADRID]
-    spent = sum(travel_cost(a, b) for a, b in zip(stops, stops[1:])) + 2000 * calendar.duration_weeks.sum()
+    spent = (sum(travel_cost(a, b) for a, b in zip(stops, stops[1:])) + 2000 * calendar.duration_weeks.sum()
+             + weekends)
     assert spent <= budget
     assert spent == pytest.approx(p.cost(plan))
 
@@ -40,4 +48,8 @@ def test_real_plan_recomputed_from_the_hand_made_tables(budget):
 
     mandatory = calendar.category.eq("GS") | (calendar.category.eq("M1000") & calendar.city.ne("Monte-Carlo"))
     assert calendar.category.eq("GS").sum() == 4
-    assert (~mandatory).sum() <= 8  # 7, plus one for Paris, which rank 45 cannot enter
+    # 7, plus one per mandatory event of the season without direct entry
+    season = pd.read_csv(ROOT / "data/manual/atp_2025_calendar.csv")
+    all_mandatory = season.category.eq("GS") | (season.category.eq("M1000") & season.city.ne("Monte-Carlo"))
+    slots = 7 + (cutoffs[season.key[all_mandatory]] < rank).sum()
+    assert (~mandatory | calendar.index.isin(qualifying)).sum() <= slots
