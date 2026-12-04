@@ -1,9 +1,7 @@
 import pandas as pd
 
 from src.data.tournaments import ROOT, build
-
-# events that moved after the pre-season calendar was published: calendar name -> 2025 results name
-MOVED = {"Antwerp": "Brussels", "Belgrade": "Athens"}
+from src.evaluation.season_2025 import MOVED
 
 
 def test_tournament_table():
