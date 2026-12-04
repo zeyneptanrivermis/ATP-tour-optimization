@@ -23,6 +23,7 @@ Original repository: <https://github.com/JeffSackmann/tennis_atp>
 |---|---|
 | `atp_matches_2022.csv` – `2024.csv` | expected points, field strength, entry cut-offs |
 | `atp_matches_2025.csv` | evaluation, and a test that checks the typed calendar; never read when planning |
+| `atp_matches_qual_chall_2022.csv` – `2025.csv` | tour-level qualifying results (2022–2024 planning, 2025 evaluation); Challenger rows are ignored |
 | `atp_rankings_20s.csv` | player ranking at the start of a season |
 | `atp_players.csv` | player id and name |
 | `matches_data_dictionary.txt` | column definitions |
@@ -36,7 +37,8 @@ base=https://raw.githubusercontent.com/Aneeshers/tennis-sackmann-archive/8373358
 dest=data/raw/sackmann
 mkdir -p $dest/atp
 for f in atp_matches_2022.csv atp_matches_2023.csv atp_matches_2024.csv atp_matches_2025.csv \
-         atp_players.csv atp_rankings_20s.csv matches_data_dictionary.txt UPSTREAM_README.md; do
+         atp_matches_qual_chall_2022.csv atp_matches_qual_chall_2023.csv atp_matches_qual_chall_2024.csv \
+         atp_matches_qual_chall_2025.csv atp_players.csv atp_rankings_20s.csv matches_data_dictionary.txt UPSTREAM_README.md; do
   curl -fL "$base/atp/$f" -o "$dest/atp/$f"
 done
 curl -fL "$base/LICENSE" -o $dest/LICENSE
@@ -47,7 +49,7 @@ Verify: `cd data && shasum -a 256 -c SHA256SUMS`. The list also covers the three
 
 ### Known limitations
 - `tourney_level = A` does not distinguish ATP 250 from ATP 500; 2025 categories come from the calendar, 2022–2024 ones from a list of that period's ATP 500s in `src/features/expected_points.py` (13 per season).
-- Challenger and ITF results are not included.
+- Challenger main draws and ITF results are not used.
 - `tourney_date` is usually the Monday of the tournament week, not the exact start date.
 
 ## ATP documents
@@ -66,7 +68,9 @@ Copyright ATP Tour, Inc. Used as a reference for rules and dates; not redistribu
 |---|---|
 | `atp_2025_calendar.csv` | typed from ATP's 2025 calendar PDF dated 25 November 2024: week, length, city, surface, category, draw size. `key` is the tournament name used in Sackmann's files. |
 | `points_2025.csv` | singles points per round, copied from the 2025 rulebook, section 9.03.G (PDF p.133); qualifying points omitted |
-| `cities.csv` | approximate city-centre coordinates, entered by hand |
+| `qualifying_points_2025.csv` | points for qualifying, same rulebook section |
+| `cities.csv` | approximate city-centre coordinates, entered by hand; checked against the Open-Meteo geocoding service on 3 December 2026 |
+| `capitals.csv` | capital city per player country code (`ioc`), entered by hand; used as the player's home in the 2025 evaluation |
 
 `python3 -m src.data.tournaments` builds `data/processed/tournaments.csv` from the calendar and the city table only, so it contains nothing learned during 2025. After publication Antwerp moved to Brussels and Belgrade to Athens; the plan keeps the announced cities, and evaluation must map them. Canada and Cincinnati share week 32 and players play both, so Cincinnati blocks only week 33 (`duration_weeks` stays 2).
 
