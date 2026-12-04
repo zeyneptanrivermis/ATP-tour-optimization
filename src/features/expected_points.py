@@ -4,6 +4,10 @@ r_i = sum over rounds of P(round reached | band, group) * points(round, group)
 group = points table of the event (GS, M96, M56, 500, 250, 500-48, 250-48);
 32-draw 500s and 250s are further split into strong / weak fields.
 
+Two entry routes, estimated separately:
+  direct     - main draw players who did not come through qualifying (not Q / LL)
+  qualifying - everyone who played qualifying: qualifying points, plus the main draw if they got in
+
 Run: python3 -m src.features.expected_points
 """
 from pathlib import Path
@@ -31,6 +35,13 @@ def load(year: int) -> pd.DataFrame:
     return m.assign(event=m.tourney_name.str.lower().str.strip(), year=year)
 
 
+def load_qualifying(year: int) -> pd.DataFrame:
+    """Tour-level qualifying matches (the file also holds Challengers)."""
+    m = pd.read_csv(ROOT / f"data/raw/sackmann/atp/atp_matches_qual_chall_{year}.csv")
+    m = m[m.tourney_level.isin(["G", "M", "A"]) & m["round"].isin(["Q1", "Q2", "Q3"])]
+    return m.assign(event=m.tourney_name.str.lower().str.strip(), year=year)
+
+
 def results(matches: pd.DataFrame) -> pd.DataFrame:
     """One row per (event, year, player): rank, entry type and round reached."""
     first_round = (matches[matches["round"].isin(ROUNDS)]
@@ -51,7 +62,12 @@ def results(matches: pd.DataFrame) -> pd.DataFrame:
     bye_loss = ~last.won & last.wins.eq(0)
     start = first_round.loc[pd.MultiIndex.from_frame(last[["year", "tourney_id"]])].to_numpy()
     last.loc[bye_loss, "result"] = [ROUNDS[i] for i in start[bye_loss.to_numpy()]]
-    return last.drop(columns=["round", "won", "wins", "i"])
+    # rounds advanced past the first one (a bye counts if the player then won; losing right after a bye
+    # does not), and the 9.03.G.2 rule: wild cards at Slams and Masters get nothing for a first-match loss
+    position = last.result.map({r: i for i, r in enumerate(ROUNDS + ["W"])}).to_numpy()
+    last["rounds_advanced"] = position - start
+    last["no_points"] = last.entry.eq("WC") & last.tourney_level.isin(["G", "M"]) & (last.rounds_advanced == 0)
+    return last.drop(columns=["round", "won", "wins", "i"]).reset_index(drop=True)  # sides share labels
 
 
 def group_of(category: str, draw: int) -> str:
@@ -69,12 +85,82 @@ def past_category(level: str, event: str, year: int) -> str:
     return "500" if event in ATP_500 or (event, year) in ATP_500_ONE_SEASON else "250"
 
 
+def main_draw_points(sample: pd.DataFrame, table: pd.Series) -> pd.Series:
+    """Points each main-draw row earns under one points table."""
+    earned = table.reindex(sample.result).set_axis(sample.index)
+    return earned.mask(sample.no_points, 0)
+
+
+def with_group(res: pd.DataFrame) -> pd.DataFrame:
+    return res.assign(group=[group_of(past_category(l, e, y), d)
+                             for l, e, y, d in zip(res.tourney_level, res.event, res.year, res.draw_size)])
+
+
+def qualifying_outcomes(qual: pd.DataFrame, res: pd.DataFrame) -> pd.DataFrame:
+    """One row per (event, year, player) in qualifying: how it ended and what happened in the main draw.
+
+    res: results() of the same seasons' main draws, with a group column.
+    """
+    keys = ["year", "tourney_id", "player"]
+    order = {"Q1": 1, "Q2": 2, "Q3": 3}
+    sides = [qual.rename(columns={f"{s}_id": "player", f"{s}_rank": "rank"}).assign(won=s == "winner")
+             for s in ("winner", "loser")]
+    q = pd.concat([s[keys + ["rank", "round", "won"]] for s in sides])
+    q = q.assign(step=q["round"].map(order))
+    last = q.sort_values("step").groupby(keys, as_index=False).tail(1)
+    final_step = q.groupby(["year", "tourney_id"]).step.max()
+    final = final_step.loc[pd.MultiIndex.from_frame(last[["year", "tourney_id"]])].to_numpy()
+    out = last[keys + ["rank"]].assign(
+        qualified=last.won.to_numpy() & (last.step.to_numpy() == final),
+        last_round_loss=~last.won.to_numpy() & (last.step.to_numpy() == final),
+        second_round_loss=~last.won.to_numpy() & (last.step.to_numpy() == 2) & (final == 3))
+    events = res.drop_duplicates(["year", "tourney_id"])[["year", "tourney_id", "event", "group"]]
+    out = out.merge(events, on=["year", "tourney_id"])
+    # rounds_advanced is missing for players who did not get in (qualifiers and lucky losers have it)
+    return out.merge(res[keys + ["rounds_advanced"]], on=keys, how="left")
+
+
+def qualifying_points(outcomes: pd.DataFrame, group: str) -> pd.Series:
+    """Points each qualifying row would earn at an event of this group."""
+    extra = pd.read_csv(ROOT / "data/manual/qualifying_points_2025.csv", index_col="table").loc[group]
+    table = pd.read_csv(ROOT / "data/manual/points_2025.csv", index_col="table").loc[group]
+    first = {"GS": "R128", "M96": "R128", "M56": "R64", "500": "R32", "250": "R32"}.get(group, "R64")
+    ladder = table[list(table.index[:list(table.index).index(first) + 1])].to_numpy()[::-1]  # by rounds advanced
+    got_in = outcomes.rounds_advanced.notna()
+    advanced = outcomes.rounds_advanced.fillna(0).astype(int).clip(0, len(ladder) - 1)
+    earned = sum(extra[c] * outcomes[c] for c in ("qualified", "last_round_loss", "second_round_loss"))
+    return earned + pd.Series(ladder[advanced], index=outcomes.index).where(got_in, 0)
+
+
+def qualifying_family(group: str) -> list:
+    """Groups pooled with this one when its own qualifying sample is too small."""
+    return ["M96", "M56"] if group.startswith("M") else ["500", "250", "500-48", "250-48"]
+
+
+def qualifying_expected(tournaments: pd.DataFrame, history: pd.DataFrame, qual: pd.DataFrame) -> pd.DataFrame:
+    """Expected points of the qualifying route per event, from all players ranked 31-100.
+
+    The two bands are pooled: players ranked 31-60 rarely play qualifying.
+    """
+    assert history.year.max() < SEASON and qual.year.max() < SEASON, "planning data must predate the target season"
+    o = qualifying_outcomes(qual, with_group(results(history)))
+    o = o[o["rank"].between(31, 100)]
+    rows = []
+    for r in tournaments.itertuples():
+        group = group_of(r.category, r.draw_size)
+        sample = o[o.group == group]
+        if len(sample) < MIN_SAMPLES:  # pool the category family: rounds advanced, not round names, carry over
+            sample = o[o.group.isin(qualifying_family(group))]
+        assert len(sample) >= MIN_SAMPLES, (r.key, len(sample))
+        rows.append({"key": r.key, "qual_n_samples": len(sample),
+                     "qual_expected_points": round(qualifying_points(sample, group).mean(), 2)})
+    return pd.DataFrame(rows)
+
+
 def build(tournaments: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
     assert history.year.max() < SEASON, "planning data must predate the target season"
     points = pd.read_csv(ROOT / "data/manual/points_2025.csv", index_col="table")
-    res = results(history)
-    res["group"] = [group_of(past_category(l, e, y), d)
-                    for l, e, y, d in zip(res.tourney_level, res.event, res.year, res.draw_size)]
+    res = with_group(results(history))
 
     last = res[res.year == res.year.max()]
     events = last.groupby("event").agg(group=("group", "first"), field=("rank", "median"))
@@ -103,8 +189,9 @@ def build(tournaments: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
         {True: "strong", False: "weak"})
 
     rows = []
+    direct = res[~res.entry.isin(["Q", "LL"])]
     for band, (lo, hi) in BANDS.items():
-        b = res[res["rank"].between(lo, hi)]
+        b = direct[direct["rank"].between(lo, hi)]
         for r in t.itertuples():
             sample, label = b[b.group == r.group], r.group
             if r.strength is not None:
@@ -117,12 +204,14 @@ def build(tournaments: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
                 sample, label = b[b.group.isin(other)], "+".join(other)
             rows.append({"key": r.key, "band": band, "group": label, "n_samples": len(sample),
                          "field_median_rank": r.field_median_rank, "cutoff_rank": r.cutoff_rank,
-                         "expected_points": round(points.loc[r.group].reindex(sample.result).mean(), 2)})
+                         "expected_points": round(main_draw_points(sample, points.loc[r.group]).mean(), 2)})
     return pd.DataFrame(rows)
 
 
 if __name__ == "__main__":
     tournaments = pd.read_csv(ROOT / "data/processed/tournaments.csv")
-    out = build(tournaments, pd.concat([load(y) for y in HISTORY]))
+    history = pd.concat([load(y) for y in HISTORY])
+    qualifying = qualifying_expected(tournaments, history, pd.concat([load_qualifying(y) for y in HISTORY]))
+    out = build(tournaments, history).merge(qualifying, on="key", validate="m:1")
     out.to_csv(ROOT / "data/processed/expected_points.csv", index=False)
     print(f"{len(out)} rows -> data/processed/expected_points.csv")

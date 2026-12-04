@@ -1,7 +1,8 @@
 import pandas as pd
 import pytest
 
-from src.features.expected_points import HISTORY, SEASON, build, load, past_category, results
+from src.features.expected_points import (HISTORY, SEASON, build, load, past_category, qualifying_outcomes,
+                                          qualifying_points, results)
 
 
 def match(rnd, winner, loser, year=2024, draw=32, event="x"):
@@ -56,6 +57,35 @@ def test_thirteen_500s_per_past_season():
     a = h[h.tourney_level == "A"].drop_duplicates("tourney_id")
     n = a[[past_category("A", e, y) == "500" for e, y in zip(a.event, a.year)]].groupby("year").size()
     assert n.to_dict() == {2022: 13, 2023: 13, 2024: 13}
+
+
+def test_wild_card_gets_nothing_for_a_first_match_loss_at_masters():
+    m = pd.DataFrame([match("R64", 1, 2), match("R64", 3, 4), match("R32", 1, 3)]).assign(tourney_level="M")
+    m.loc[m.loser_id == 2, "loser_entry"] = "WC"
+    m.loc[m.loser_id == 3, "loser_entry"] = "WC"  # lost after winning a match: keeps the points
+    r = results(m).set_index("player")
+    assert r.no_points.to_dict() == {1: False, 2: True, 3: False, 4: False}
+
+
+def test_qualifying_points_by_hand():
+    # qualified then won one main match; lost last round; lost first round; lucky loser out in R32
+    o = pd.DataFrame({"qualified": [True, False, False, False], "last_round_loss": [False, True, False, True],
+                      "second_round_loss": [False] * 4, "rounds_advanced": [1, None, None, 0]})
+    assert qualifying_points(o, "500").tolist() == [25 + 50, 13, 0, 13 + 0]
+    assert qualifying_points(o, "M96").tolist() == [20 + 30, 10, 0, 10 + 10]
+
+
+def test_qualifying_outcomes_from_matches():
+    def q(rnd, winner, loser):
+        return {"year": 2024, "tourney_id": "x", "round": rnd, "winner_id": winner, "loser_id": loser,
+                "winner_rank": winner, "loser_rank": loser}
+
+    qual = pd.DataFrame([q("Q1", 1, 2), q("Q1", 3, 4), q("Q2", 1, 3)])
+    res = pd.DataFrame({"year": [2024], "tourney_id": ["x"], "event": ["x"], "group": ["250"],
+                        "player": [1], "rounds_advanced": [2]})
+    o = qualifying_outcomes(qual, res).set_index("player")
+    assert o.qualified[1] and o.last_round_loss[3] and not o.last_round_loss[2]
+    assert o.rounds_advanced[1] == 2 and pd.isna(o.rounds_advanced[3])
 
 
 def test_no_leakage():
