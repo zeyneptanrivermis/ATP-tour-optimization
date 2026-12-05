@@ -102,6 +102,13 @@ def test_grand_slam_qualifying_adds_the_week_before():
     assert via.points["Dubai"] == via.qual_expected_points["Dubai"] < direct.points["Dubai"]
 
 
+def test_qualifying_is_never_worth_more_than_direct_entry():
+    direct = load_problem(80, 0, via_qualifying=set()).events.set_index("key")
+    via = load_problem(80, 0, via_qualifying=set(direct.index)).events.set_index("key")
+    assert (direct.qual_expected_points > direct.points).any()  # the cap has something to do
+    assert (via.points == direct[["points", "qual_expected_points"]].min(axis=1)).all()
+
+
 def test_cheapest_of_the_equally_good_plans():
     far = ["far", 10, 1, 1, 1, -33.9, 151.2, False, False, True]
     p = Problem(events([far, at_home("near", 10, 1)]), budget=1e9)

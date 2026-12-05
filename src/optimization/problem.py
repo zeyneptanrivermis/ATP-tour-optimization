@@ -152,7 +152,9 @@ def load_problem(rank: int, budget: float, via_qualifying=None, **kwargs) -> Pro
     direct = e.cutoff_rank.isna() | (rank <= e.cutoff_rank)
     e["qualifying"] = ~direct if via_qualifying is None else e.key.isin(via_qualifying)
     e["eligible"] = direct | e.qualifying
-    e.loc[e.qualifying, "points"] = e.qual_expected_points[e.qualifying]
+    # capped at direct entry: the qualifying estimate pools both bands, which could otherwise make
+    # missing the cut-off worth more than making it
+    e.loc[e.qualifying, "points"] = np.minimum(e.qual_expected_points, e.points)[e.qualifying]
     week_before = e.qualifying & e.slam  # Grand Slam qualifying is played the week before
     e.loc[week_before, "start_week"] -= 1
     e.loc[week_before, ["n_weeks", "duration_weeks"]] += 1
