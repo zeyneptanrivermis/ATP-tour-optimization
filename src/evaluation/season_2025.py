@@ -6,13 +6,16 @@ cost model. This does not claim what a player would have scored by following the
 
 Run: python3 -m src.evaluation.season_2025
 """
+from dataclasses import replace
+
 import pandas as pd
 
 from src.data.players import players_in_band
 from src.features.expected_points import (BANDS, group_of, load, load_qualifying, main_draw_points,
                                           qualifying_family, qualifying_outcomes, qualifying_points,
                                           results, with_group)
-from src.optimization.problem import BASE_SLOTS, MAX_CONSECUTIVE_WEEKS, ROOT, Problem, load_problem
+from src.optimization.problem import (BASE_SLOTS, LODGING_PER_WEEK, MAX_CONSECUTIVE_WEEKS, ROOT, Problem,
+                                      load_problem)
 from src.optimization.solvers import milp
 
 # below this many 2025 results a yardstick mean is pooled (see group_means)
@@ -89,6 +92,22 @@ def real_cost(p: Problem, plan: list, cities: pd.DataFrame) -> float:
     return Problem(events, p.budget, home=p.home).cost(plan)
 
 
+def drop_unplayed_main_weeks(p: Problem, in_main) -> Problem:
+    """Real schedules only: someone who lost in qualifying did not stay for the main draw.
+
+    They pay the Grand Slam qualifying week, or just the two qualifying nights elsewhere. The model still
+    pays in full for every qualifying entry, since it cannot know the outcome.
+    """
+    failed = p.events.qualifying.to_numpy() & ~in_main
+    events = p.events.copy()
+    # one week, the first of the event, was still played (fatigue); Cincinnati's is the week before its start
+    events.loc[failed, "start_week"] = (events.start_week + events.n_weeks - events.duration_weeks)[failed]
+    events.loc[failed, ["n_weeks", "duration_weeks"]] = 1
+    # outside the Slams only the qualifying nights are paid, so that week's lodging is taken back
+    events.loc[failed & ~events.slam.to_numpy(), "extra_lodging"] -= LODGING_PER_WEEK
+    return Problem(events, p.budget, home=p.home)
+
+
 def longest_run(p: Problem, plan: list) -> int:
     """Most consecutive weeks played."""
     weeks, best, run, last = sorted({w for i in plan for w in p.played_weeks(i)}), 0, 0, None
@@ -122,9 +141,10 @@ def evaluate(qualifying: bool = True, split: bool = True) -> tuple:
             keys = set(main.key[main.player == player.player_id]) | in_qualifying
             actual = load_problem(player.rank, float("inf"), via_qualifying=in_qualifying, home=home)
             real = [i for i, k in enumerate(actual.events.key) if k in keys]
+            in_main = actual.events.key.isin(main.key[main.player == player.player_id]).to_numpy()
+            actual = drop_unplayed_main_weeks(actual, in_main)
             budget = real_cost(actual, real, cities)
             direct = load_problem(player.rank, 0, via_qualifying=set()).events.set_index("key").eligible
-            in_main = actual.events.key.isin(main.key[main.player == player.player_id]).to_numpy()
             accepted = direct[actual.events.key].to_numpy() & ~actual.events.qualifying.to_numpy()
             other, slots = real_counting(actual.events.mandatory.to_numpy(), in_main, accepted)
             row = {"band": band, "player_id": player.player_id, "name": f"{player.name_first} {player.name_last}",
@@ -132,24 +152,30 @@ def evaluate(qualifying: bool = True, split: bool = True) -> tuple:
                    "real_events": len(real), "real_qualifying": len(in_qualifying),
                    "real_above_cutoff": int((~direct[actual.events.key[real]]).sum()),
                    "real_longest_run": longest_run(actual, real),
+                   "real_main_slams": int((in_main & actual.events.slam.to_numpy()).sum()),
                    "real_score": round(counted(real, yardstick(actual), other, slots), 1)}
             p = load_problem(player.rank, budget, via_qualifying=None if qualifying else set(), home=home)
             plan = milp(p)  # None: the budget does not even cover the Grand Slams the model requires
             if plan is not None:
                 assert not p.violations(plan), p.violations(plan)
-                row |= {"model_events": len(plan), "model_qualifying": int(p.events.qualifying.to_numpy()[plan].sum()),
+                free = replace(p, budget=float("inf"))
+                row |= {"budget_binds": bool(free.points(milp(free)) > p.points(plan) + 1e-6),
+                        "model_events": len(plan), "model_qualifying": int(p.events.qualifying.to_numpy()[plan].sum()),
                         "model_cost": round(p.cost(plan)), "model_expected": round(p.points(plan), 1),
                         "model_score": round(counted(plan, yardstick(p), p.as_other, p.other_slots), 1)}
             rows.append(row)
     return pd.DataFrame(rows), groups
 
 
-def summarise(players: pd.DataFrame) -> pd.DataFrame:
-    """Per band, over players for whom a model plan exists (medians)."""
+def summarise(players: pd.DataFrame, groups: pd.DataFrame) -> pd.DataFrame:
+    """Per band: medians over players with a model plan, and how well the group means carried over to 2025."""
     out = {}
     for band, all_ in players.groupby("band"):
         d = all_.dropna(subset=["model_score"])
         per_real, per_model = 1000 * d.real_score / d.budget, 1000 * d.model_score / d.model_cost
+        slams = d.real_main_slams.eq(4)
+        g = groups[(groups.band == band) & groups.route.eq("direct")]
+        off = (g.mean_2025 - g.expected_2022_2024).abs() / g.expected_2022_2024
         out[band] = {"players": len(all_), "no_model_plan": len(all_) - len(d), "budget": d.budget.median(),
                      "real_above_cutoff_pct": 100 * all_.real_above_cutoff.sum() / all_.real_events.sum(),
                      "real_events": d.real_events.median(), "model_events": d.model_events.median(),
@@ -159,7 +185,13 @@ def summarise(players: pd.DataFrame) -> pd.DataFrame:
                      "model_expected": d.model_expected.median(),
                      "model_higher_score": int((d.model_score > d.real_score).sum()),
                      "real_per_1000usd": per_real.median(), "model_per_1000usd": per_model.median(),
-                     "model_higher_per_usd": int((per_model > per_real).sum())}
+                     "model_higher_per_usd": int((per_model > per_real).sum()),
+                     "budget_binds": int(d.budget_binds.sum()),
+                     "all_four_slams_players": int(slams.sum()),
+                     "all_four_slams_model_higher": int((d.model_score > d.real_score)[slams].sum()),
+                     "fewer_slams_model_higher": int((d.model_score > d.real_score)[~slams].sum()),
+                     "group_median_abs_change_pct": 100 * off.median(),
+                     "group_spearman": g[["expected_2022_2024", "mean_2025"]].rank().corr().iat[0, 1]}
     return pd.DataFrame(out).round(2)
 
 
@@ -169,8 +201,11 @@ if __name__ == "__main__":
     players.to_csv(ROOT / "reports/evaluation_players.csv", index=False)
     groups.to_csv(ROOT / "reports/evaluation_groups.csv", index=False)
     print(groups.to_string(index=False))
-    summaries = {"base": summarise(players), "no_qualifying": summarise(evaluate(qualifying=False)[0]),
-                 "no_strength_split": summarise(evaluate(split=False)[0])}
+    summaries = {"base": summarise(players, groups),
+                 "no_qualifying": summarise(*evaluate(qualifying=False)),
+                 "no_strength_split": summarise(*evaluate(split=False))}
+    # these two compare planning groups with 2025 groups; without the split on one side only they are meaningless
+    summaries["no_strength_split"].loc[["group_median_abs_change_pct", "group_spearman"]] = float("nan")
     summary = pd.concat(summaries, names=["variant", "measure"])
     summary.to_csv(ROOT / "reports/evaluation_summary.csv")
     print(summary.to_string())

@@ -1,7 +1,8 @@
 import numpy as np
 import pandas as pd
 
-from src.evaluation.season_2025 import counted, group_means, longest_run, real_cost, real_counting
+from src.evaluation.season_2025 import (counted, drop_unplayed_main_weeks, group_means, longest_run, real_cost,
+                                        real_counting)
 from src.optimization.problem import HOME, LODGING_PER_WEEK, ROOT, Problem, travel_cost
 
 
@@ -55,6 +56,38 @@ def test_real_route_is_priced_at_the_city_the_event_moved_to():
     assert p.events.lat.iat[0] == belgrade[0]  # the model's own table is untouched
 
 
+def test_losing_in_qualifying_does_not_pay_for_the_main_draw():
+    p = problem([["slam", 2, 3, 3, *HOME, True, True], ["other", 3, 1, 1, *HOME, False, True],
+                 ["got_in", 8, 1, 1, *HOME, False, True]])
+    p.events = p.events.assign(slam=[True, False, False], qualifying=True, extra_lodging=[0.0, 500.0, 500.0])
+    q = drop_unplayed_main_weeks(p, in_main=np.array([False, False, True]))
+    assert q.cost([0, 1, 2]) == LODGING_PER_WEEK * (1 + 0 + 1) + 1000
+    assert longest_run(q, [0, 1]) == 2  # weeks 2 and 3 were both played
+
+
+def test_yardstick_split_can_be_switched_off():
+    expected = pd.read_csv(ROOT / "data/processed/expected_points.csv")
+    strong = set(expected[(expected.band == "31-60") & (expected.group == "500-strong")].key)
+    keys = pd.read_csv(ROOT / "data/processed/tournaments.csv").key
+    main = pd.DataFrame([{"key": k, "rank": rank, "result": "W" if k in strong else "F", "entry": None,
+                          "no_points": False} for k in keys for rank in (45, 80) for _ in range(10)])
+    outcomes = pd.DataFrame([{"key": k, "rank": 80, "qualified": False, "last_round_loss": True,
+                              "second_round_loss": False, "rounds_advanced": np.nan} for k in keys for _ in range(10)])
+    means = [group_means(main, outcomes, split).set_index(["band", "route", "group"]).mean_2025
+             for split in (True, False)]
+    both = [("31-60", "direct", g) for g in ("500-strong", "500-weak")]
+    assert means[0][both[0]] == 500 and means[0][both[1]] == 330
+    assert 330 < means[1][both[0]] == means[1][both[1]] < 500
+
+
 def test_longest_run_of_weeks():
     p = problem([[str(w), w, 1, 1, *HOME, False, True] for w in (1, 2, 3, 5, 6)])
     assert longest_run(p, [0, 1, 2, 3, 4]) == 3 and longest_run(p, []) == 0
+
+
+def test_failed_qualifier_played_the_first_week_of_a_two_week_event():
+    p = problem([["masters", 10, 2, 2, *HOME, True, True], ["cincy", 33, 1, 2, *HOME, True, True]])
+    p.events = p.events.assign(slam=False, qualifying=True, extra_lodging=500.0)
+    q = drop_unplayed_main_weeks(p, in_main=np.array([False, False]))
+    assert list(q.played_weeks(0)) == [10] and list(q.played_weeks(1)) == [32]
+    assert q.cost([0, 1]) == 1000
