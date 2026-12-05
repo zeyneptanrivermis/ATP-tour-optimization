@@ -69,7 +69,7 @@ Copyright ATP Tour, Inc. Used as a reference for rules and dates; not redistribu
 | `atp_2025_calendar.csv` | typed from ATP's 2025 calendar PDF dated 25 November 2024: week, length, city, surface, category, draw size. `key` is the tournament name used in Sackmann's files. |
 | `points_2025.csv` | singles points per round, copied from the 2025 rulebook, section 9.03.G (PDF p.133); qualifying points omitted |
 | `qualifying_points_2025.csv` | points for qualifying, same rulebook section |
-| `cities.csv` | approximate city-centre coordinates, entered by hand; checked against the Open-Meteo geocoding service on 3 December 2026 |
+| `cities.csv` | approximate city-centre coordinates, entered by hand; checked against the [Open-Meteo geocoding service](https://open-meteo.com/en/docs/geocoding-api) (based on [GeoNames](https://www.geonames.org), CC BY 4.0) on 3 December 2026 |
 | `capitals.csv` | capital city per player country code (`ioc`), entered by hand; used as the player's home in the 2025 evaluation |
 
 `python3 -m src.data.tournaments` builds `data/processed/tournaments.csv` from the calendar and the city table only, so it contains nothing learned during 2025. After publication Antwerp moved to Brussels and Belgrade to Athens; the plan keeps the announced cities, and evaluation must map them. Canada and Cincinnati share week 32 and players play both, so Cincinnati blocks only week 33 (`duration_weeks` stays 2).
