@@ -39,6 +39,7 @@ class Problem:
     home: tuple = HOME
     max_weeks: int = MAX_CONSECUTIVE_WEEKS
     require_masters: bool = False  # True: mandatory Masters are required too (experiment scenario)
+    base_slots: int = BASE_SLOTS  # raised only in the synthetic scaling instances
 
     def __post_init__(self):
         for column, default in (("qualifying", False), ("extra_lodging", 0.0)):
@@ -49,7 +50,7 @@ class Problem:
     def other_slots(self) -> int:
         """Countable "other" results: 7, plus one per mandatory event without direct entry (9.03.B)."""
         not_direct = ~self.events.eligible.to_numpy() | self.events.qualifying.to_numpy()
-        return BASE_SLOTS + int((self.events.mandatory.to_numpy() & not_direct).sum())
+        return self.base_slots + int((self.events.mandatory.to_numpy() & not_direct).sum())
 
     @property
     def as_other(self) -> np.ndarray:

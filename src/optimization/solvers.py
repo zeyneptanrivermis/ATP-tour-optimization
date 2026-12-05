@@ -5,6 +5,7 @@ Run: python3 -m src.optimization.solvers
 import math
 import random
 import time
+from collections import defaultdict
 from functools import partial
 
 import highspy
@@ -13,16 +14,26 @@ import pandas as pd
 from src.optimization.problem import ROOT, Problem, load_problem, travel_cost
 
 
-def milp(p: Problem):
-    """Best plan, or None when no plan exists (budget below the cost of the required events)."""
+def milp(p: Problem, time_limit: float = None, info: dict = None, relax: bool = False):
+    """Best plan, or None when no plan exists (budget below the cost of the required events).
+
+    time_limit: seconds per stage. A stage that runs out returns the best plan found so far (None if it
+    found none); info then says so. info, if given, receives status, bound and seconds per stage.
+    relax: solve the LP relaxation only. Returns {"points", "budget_price"} (price: points per extra USD).
+    """
+    info = {} if info is None else info
+    began = time.perf_counter()
     ids = [i for i in range(len(p.events)) if p.events.eligible.iat[i]]
     h = highspy.Highs()
     h.silent()
     h.setOptionValue("mip_rel_gap", 0.0)
-    x = {i: h.addBinary() for i in ids}
+    if time_limit is not None:
+        h.setOptionValue("time_limit", float(time_limit))
+    binary = (lambda: h.addVariable(lb=0, ub=1)) if relax else h.addBinary
+    x = {i: binary() for i in ids}
     arcs = [("s", "e")] + [("s", i) for i in ids] + [(i, "e") for i in ids]
     arcs += [(i, j) for i in ids for j in ids if p.follows(i, j)]
-    y = {a: h.addBinary() for a in arcs}
+    y = {a: binary() for a in arcs}
 
     def cost(i, j):
         if (i, j) == ("s", "e"):
@@ -30,13 +41,17 @@ def milp(p: Problem):
         return travel_cost(p.home if i == "s" else p.place(i), p.home if j == "e" else p.place(j))
 
     # one path from s to e that visits exactly the chosen events
-    h.addConstr(sum(y[a] for a in arcs if a[0] == "s") == 1)
-    h.addConstr(sum(y[a] for a in arcs if a[1] == "e") == 1)
+    into, out_of = defaultdict(list), defaultdict(list)
+    for i, j in arcs:
+        out_of[i].append(y[i, j])
+        into[j].append(y[i, j])
+    h.addConstr(h.qsum(out_of["s"]) == 1)
+    h.addConstr(h.qsum(into["e"]) == 1)
     for k in ids:
-        h.addConstr(sum(y[a] for a in arcs if a[1] == k) == x[k])
-        h.addConstr(sum(y[a] for a in arcs if a[0] == k) == x[k])
-    spent = sum(cost(*a) * y[a] for a in arcs) + sum(p.lodging(i) * x[i] for i in ids)
-    h.addConstr(spent <= p.budget)
+        h.addConstr(h.qsum(into[k]) == x[k])
+        h.addConstr(h.qsum(out_of[k]) == x[k])
+    spent = h.qsum(cost(*a) * y[a] for a in arcs) + h.qsum(p.lodging(i) * x[i] for i in ids)
+    budget_row = h.addConstr(spent <= p.budget)
     for i in p.required:
         h.addConstr(x[i] == 1)
     # z[w] = 1 if week w is played; at most max_weeks of any max_weeks + 1 in a row
@@ -57,16 +72,39 @@ def milp(p: Problem):
     if others:
         h.addConstr(sum(others) <= p.other_slots)
 
-    points = sum(float(p.events.points.iat[i]) * x[i] for i in ids)
-    h.maximize(points)
-    if h.getModelStatus() == highspy.HighsModelStatus.kInfeasible:
+    points = h.qsum(float(p.events.points.iat[i]) * x[i] for i in ids)
+
+    def solve(stage, run, objective):
+        start = time.perf_counter()
+        run(objective)
+        status = h.getModelStatus()
+        info[f"{stage}_seconds"] = time.perf_counter() - start
+        info[f"{stage}_status"] = h.modelStatusToString(status)
+        allowed = [highspy.HighsModelStatus.kOptimal, highspy.HighsModelStatus.kInfeasible]
+        assert status in allowed + ([highspy.HighsModelStatus.kTimeLimit] if time_limit is not None else []), status
+        return status
+
+    def chosen():
+        """Events of the current solution, or None when there is none."""
+        if h.getInfo().primal_solution_status != highspy.kSolutionStatusFeasible:
+            return None
+        return p.route([i for i in ids if h.val(x[i]) > 0.5])
+
+    info["build_seconds"] = time.perf_counter() - began
+    status = solve("points", h.maximize, points)
+    if status == highspy.HighsModelStatus.kInfeasible:
         return None
-    assert h.getModelStatus() == highspy.HighsModelStatus.kOptimal, h.getModelStatus()
+    if relax:
+        return {"points": h.getObjectiveValue(), "budget_price": abs(h.getSolution().row_dual[budget_row.index])}
+    info["bound"] = h.getInfo().mip_dual_bound
+    best = chosen()
+    if status != highspy.HighsModelStatus.kOptimal:
+        return best
     # many events share the same expected points: among the best plans take the cheapest
     h.addConstr(points >= h.getObjectiveValue() - 1e-6)
-    h.minimize(spent)
-    assert h.getModelStatus() == highspy.HighsModelStatus.kOptimal, h.getModelStatus()
-    return p.route([i for i in ids if h.val(x[i]) > 0.5])
+    solve("cost", h.minimize, spent)
+    cheaper = chosen()
+    return best if cheaper is None else cheaper
 
 
 def greedy(p: Problem):
