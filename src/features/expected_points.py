@@ -157,7 +157,7 @@ def qualifying_expected(tournaments: pd.DataFrame, history: pd.DataFrame, qual: 
     return pd.DataFrame(rows)
 
 
-def build(tournaments: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
+def build(tournaments: pd.DataFrame, history: pd.DataFrame, split_fields: bool = True) -> pd.DataFrame:
     assert history.year.max() < SEASON, "planning data must predate the target season"
     points = pd.read_csv(ROOT / "data/manual/points_2025.csv", index_col="table")
     res = with_group(results(history))
@@ -194,7 +194,7 @@ def build(tournaments: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
         b = direct[direct["rank"].between(lo, hi)]
         for r in t.itertuples():
             sample, label = b[b.group == r.group], r.group
-            if r.strength is not None:
+            if split_fields and r.strength is not None:
                 part = sample[sample.strength == r.strength]
                 if len(part) >= MIN_SAMPLES:
                     sample, label = part, f"{r.group}-{r.strength}"

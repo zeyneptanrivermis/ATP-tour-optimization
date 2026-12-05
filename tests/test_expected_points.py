@@ -88,6 +88,27 @@ def test_qualifying_outcomes_from_matches():
     assert o.rounds_advanced[1] == 2 and pd.isna(o.rounds_advanced[3])
 
 
+def test_direct_expectation_leaves_out_qualifiers():
+    history = [match("F", 31 + i, 46 + i, event="s250") for i in range(15)]
+    qualifiers = [match("F", 31 + i, 46 + i, event="s250", year=2023) | {"winner_entry": "Q", "loser_entry": "LL"}
+                  for i in range(15)]
+    out = build(pd.DataFrame([tournament("s250", "250", 28)]), pd.DataFrame(history + qualifiers))
+    assert out[out.band == "31-60"].n_samples.iat[0] == 30  # not 60
+
+
+def test_second_round_loss_exists_only_with_three_qualifying_rounds():
+    def q(rnd, winner, loser):
+        return {"year": 2024, "tourney_id": "x", "round": rnd, "winner_id": winner, "loser_id": loser,
+                "winner_rank": winner, "loser_rank": loser}
+
+    res = pd.DataFrame({"year": [2024], "tourney_id": ["x"], "event": ["x"], "group": ["GS"],
+                        "player": [99], "rounds_advanced": [0]})
+    o = qualifying_outcomes(pd.DataFrame([q("Q1", 1, 2), q("Q1", 3, 4), q("Q2", 1, 3), q("Q3", 5, 1)]), res)
+    o = o.set_index("player")
+    assert o.second_round_loss[3] and o.last_round_loss[1] and o.qualified[5]
+    assert not o.second_round_loss[2] and qualifying_points(o.loc[[3]], "GS").tolist() == [8]
+
+
 def test_no_leakage():
     with pytest.raises(AssertionError):
         build(pd.DataFrame([tournament("x", "250", 28)]), pd.DataFrame([match("F", 31, 46, year=SEASON)]))
